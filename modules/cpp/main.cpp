@@ -122,6 +122,7 @@ void printUser(const User& user) {
 void manage(sqlite3* db) {
     std::vector<Car> cars;
     std::vector<User> users;
+    std::vector<ServiceRecord> serviceRecords;
     while (true) {
         try {
             load(db, cars, users);
@@ -246,6 +247,16 @@ int main(int argc, char** argv) {
                      "mileage INTEGER NOT NULL CHECK(mileage>=0),"
                      "next_service INTEGER NOT NULL CHECK(next_service>=0),"
                      "owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT)");
+               execute(raw,
+                "CREATE TABLE IF NOT EXISTS service_records("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "car_id INTEGER NOT NULL,"
+                "date TEXT NOT NULL,"
+                "mileage INTEGER NOT NULL CHECK(mileage>=0),"
+                "work TEXT NOT NULL CHECK(length(trim(work))>0),"
+                "parts TEXT,"
+                "cost REAL NOT NULL CHECK(cost>=0),"
+                "FOREIGN KEY(car_id) REFERENCES cars(id) ON DELETE CASCADE)");
         std::cout << "AutoService — C++ и SQLite\nБаза данных: " << path << '\n';
         manage(raw);
     } catch (const std::exception& error) {
