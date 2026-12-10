@@ -1,0 +1,12 @@
+build/
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+.DS_Store
+
+backups/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
