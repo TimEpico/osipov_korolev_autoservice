@@ -8,6 +8,16 @@
 #include <string>
 #include <vector>
 
+struct ServiceRecord {
+    int id;
+    int carId;
+    std::string date;
+    int mileage;
+    std::string work;
+    std::string parts;
+    double cost;
+};
+
 struct Car {
     int id;
     std::string name;
