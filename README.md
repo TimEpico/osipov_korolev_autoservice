@@ -2,7 +2,7 @@
 
 Учебный проект Осипова и Королёва. В этой версии основное задание выполнено в консольном модуле C++: данные хранятся в `std::vector`, имеют ID и сохраняются в SQLite-базе.
 
-[Открыть веб-прототип](https://timepico.github.io/autoservice-mobile-preview/)
+[Открыть прототип](https://timepico.github.io/autoservice-mobile-preview/)
 
 ## Паспорт проекта
 
