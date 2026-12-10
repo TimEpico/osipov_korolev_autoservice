@@ -102,7 +102,7 @@ python3 tests/check_cpp.py
 | JSON/JSONC | Настройки веб-приложения и Cloudflare |
 | Markdown | README и документация проекта |
 
-Главная часть нового задания реализована на C++ и SQLite. Веб-прототип сохранён как отдельная часть AutoService и пока не подключён к SQLite-модулю.
+Главная часть нового задания реализована на C++ и SQLite. Для локального запуска веб-приложение подключается к той же `autoservice.db` через небольшой Python API. Публичный GitHub Pages-прототип остаётся статическим и использует хранилище браузера.
 
 ## Структура репозитория
 
@@ -110,6 +110,8 @@ python3 tests/check_cpp.py
 modules/cpp/main.cpp             — C++17, vector, меню и SQLite
 modules/cpp/build.sh             — сборка программы
 modules/cpp/README.md            — подробности модуля БД
+modules/api/server.py            — локальный API и раздача веб-приложения
+modules/api/README.md            — запуск связи веба с SQLite
 tests/check_cpp.py               — автоматическая проверка CRUD
 modules/web/                     — мобильный прототип журнала
 modules/notifications/           — сервер push-уведомлений
@@ -117,4 +119,4 @@ modules/notifications/           — сервер push-уведомлений
 README.md                        — паспорт и инструкция проекта
 ```
 
-Локальная база `autoservice.db` и папка `build` в репозиторий не добавляются. Веб-прототип доступен по адресу [timepico.github.io/autoservice-mobile-preview](https://timepico.github.io/autoservice-mobile-preview/).
+Локальная база `autoservice.db` и папка `build` в репозиторий не добавляются. Для веба с SQLite запустите `python3 modules/api/server.py` и откройте `http://127.0.0.1:8000`. Публичный веб-прототип доступен по адресу [timepico.github.io/autoservice-mobile-preview](https://timepico.github.io/autoservice-mobile-preview/).
