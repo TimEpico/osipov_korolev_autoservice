@@ -1,8 +1,12 @@
-#include <sqlite3.h>
+#include <fstream>
+#include <iomanip>
+#include <ctime>
+#include <set>
+#include <limits>
+#include <cmath>
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
-#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -55,54 +59,130 @@ int readNumber(const std::string& prompt, int minimum = 0) {
     return value;
 }
 
-using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+namespace fs = std::filesystem;
+struct Data {
+    int nextId = 1;
+    std::vector<Car> cars;
+    std::vector<User> users;
+    std::vector<ServiceRecord> services;
+};
 
-Statement prepare(sqlite3* db, const std::string& sql,
-                  const std::vector<std::string>& values = {}) {
-    sqlite3_stmt* raw = nullptr;
-    const int result = sqlite3_prepare_v2(db, sql.c_str(), -1, &raw, nullptr);
-    Statement statement(raw, sqlite3_finalize);
-    if (result != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(db));
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        if (sqlite3_bind_text(raw, static_cast<int>(i + 1), values[i].c_str(),
-                              -1, SQLITE_TRANSIENT) != SQLITE_OK)
-            throw std::runtime_error(sqlite3_errmsg(db));
-    }
-    return statement;
+void require(bool ok, const std::string& message) {
+    if (!ok) throw std::runtime_error(message);
 }
 
-void execute(sqlite3* db, const std::string& sql,
-             const std::vector<std::string>& values = {}) {
-    auto statement = prepare(db, sql, values);
-    if (sqlite3_step(statement.get()) != SQLITE_DONE)
-        throw std::runtime_error(sqlite3_errmsg(db));
+void validate(const Data& data) {
+    std::set<int> ids, owners, cars;
+    std::set<std::string> numbers, plates;
+    auto checkId = [&](int id) {
+        require(id > 0 && id < data.nextId && ids.insert(id).second, "Ошибка ID.");
+    };
+    auto filled = [](const std::string& s) { return s.find_first_not_of(" \r\t\n") != s.npos; };
+    require(data.nextId > 0, "Неверный счётчик.");
+    for (const auto& u : data.users) {
+        checkId(u.id);
+        require(filled(u.name) && filled(u.personnelNumber), "Пустые поля пользователя.");
+        require(numbers.insert(u.personnelNumber).second, "Табельный номер занят.");
+        owners.insert(u.id);
+    }
+    for (const auto& c : data.cars) {
+        checkId(c.id);
+        require(filled(c.name) && filled(c.plate) && c.mileage >= 0 && c.nextService >= 0,
+                "Неверные данные автомобиля.");
+        require(plates.insert(c.plate).second, "Госномер занят.");
+        require(owners.count(c.ownerId), "Владелец не найден.");
+        cars.insert(c.id);
+    }
+    for (const auto& s : data.services) {
+        checkId(s.id);
+        require(cars.count(s.carId) && filled(s.date) && filled(s.work) && s.mileage >= 0 &&
+                s.cost >= 0 && std::isfinite(s.cost), "Неверная запись ТО.");
+    }
 }
 
-std::string column(sqlite3_stmt* statement, int index) {
-    return reinterpret_cast<const char*>(sqlite3_column_text(statement, index));
+void saveData(const fs::path& path, const Data& data) {
+    validate(data);
+    auto tmp = path;
+    tmp += ".tmp";
+    std::ofstream out(tmp);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out << "NEXT " << data.nextId << '\n';
+    for (const auto& u : data.users)
+        out << "USER " << u.id << ' ' << std::quoted(u.name) << ' ' << std::quoted(u.personnelNumber) << '\n';
+    for (const auto& c : data.cars)
+        out << "CAR " << c.id << ' ' << std::quoted(c.name) << ' ' << std::quoted(c.plate)
+            << ' ' << c.mileage << ' ' << c.nextService << ' ' << c.ownerId << '\n';
+    for (const auto& s : data.services)
+        out << "SERVICE " << s.id << ' ' << s.carId << ' ' << std::quoted(s.date) << ' '
+            << s.mileage << ' ' << std::quoted(s.work) << ' ' << std::quoted(s.parts)
+            << ' ' << std::setprecision(17) << s.cost << '\n';
+    out << "END " << data.users.size() + data.cars.size() + data.services.size() << '\n';
+    out.close();
+    fs::rename(tmp, path);
 }
 
-void load(sqlite3* db, std::vector<Car>& cars, std::vector<User>& users) {
-    std::vector<Car> loadedCars;
-    std::vector<User> loadedUsers;
-    auto people = prepare(db, "SELECT id,name,personnel_number FROM users ORDER BY id");
-    int status;
-    while ((status = sqlite3_step(people.get())) == SQLITE_ROW) {
-        loadedUsers.push_back({sqlite3_column_int(people.get(), 0),
-                               column(people.get(), 1), column(people.get(), 2)});
+Data loadData(const fs::path& path) {
+    std::ifstream in(path);
+    require(in.is_open(), "Не удалось открыть " + path.string());
+    Data data;
+    std::string line;
+    int number = 0;
+    bool complete = false;
+    while (std::getline(in, line)) {
+        ++number;
+        std::istringstream row(line);
+        std::string tag;
+        row >> tag;
+        const auto error = "Ошибка формата в строке " + std::to_string(number);
+        require(!complete, error);
+        if (number == 1) {
+            require(tag == "NEXT", error);
+            row >> data.nextId;
+        } else if (tag == "USER") {
+            User u{};
+            row >> u.id >> std::quoted(u.name) >> std::quoted(u.personnelNumber);
+            data.users.push_back(u);
+        } else if (tag == "CAR") {
+            Car c{};
+            row >> c.id >> std::quoted(c.name) >> std::quoted(c.plate)
+                >> c.mileage >> c.nextService >> c.ownerId;
+            data.cars.push_back(c);
+        } else if (tag == "SERVICE") {
+            ServiceRecord s{};
+            row >> s.id >> s.carId >> std::quoted(s.date) >> s.mileage
+                >> std::quoted(s.work) >> std::quoted(s.parts) >> s.cost;
+            data.services.push_back(s);
+        } else if (tag == "END") {
+            size_t count = 0;
+            row >> count;
+            complete = count == data.users.size() + data.cars.size() + data.services.size();
+        } else throw std::runtime_error(error);
+        require(!row.fail() && (row >> std::ws).eof(), error);
     }
-    if (status != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db));
-    auto vehicles = prepare(db, "SELECT id,name,plate,mileage,next_service,owner_id FROM cars ORDER BY id");
-    while ((status = sqlite3_step(vehicles.get())) == SQLITE_ROW) {
-        loadedCars.push_back({sqlite3_column_int(vehicles.get(), 0),
-                             column(vehicles.get(), 1), column(vehicles.get(), 2),
-                             sqlite3_column_int(vehicles.get(), 3),
-                             sqlite3_column_int(vehicles.get(), 4),
-                             sqlite3_column_int(vehicles.get(), 5)});
+    require(!in.bad() && complete, "Файл неполный или нарушено количество записей.");
+    validate(data);
+    return data;
+}
+
+void logAction(const std::string& action) {
+    std::ofstream log("history.txt", std::ios::app);
+    const auto now = std::time(nullptr);
+    auto local = std::localtime(&now);
+    if (local) log << std::put_time(local, "%Y-%m-%d %H:%M:%S") << ' ' << action << '\n';
+    log.close();
+    if (!local || !log) std::cerr << "Внимание: не удалось записать history.txt.\n";
+}
+
+template<class T>
+void change(std::vector<T>& records, int action, T value) {
+    if (action == 1) {
+        records.push_back(value);
+        return;
     }
-    if (status != SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db));
-    cars.swap(loadedCars);
-    users.swap(loadedUsers);
+    auto it = std::find_if(records.begin(), records.end(), [&](const T& v) { return v.id == value.id; });
+    require(it != records.end(), "Запись не найдена.");
+    if (action == 5) records.erase(it);
+    else *it = value;
 }
 
 void printCar(const Car& car) {
@@ -119,18 +199,43 @@ void printUser(const User& user) {
               << " | Табельный номер: " << user.personnelNumber << '\n';
 }
 
-void manage(sqlite3* db) {
-    std::vector<Car> cars;
-    std::vector<User> users;
-    std::vector<ServiceRecord> serviceRecords;
+void manage() {
+    Data data;
+    bool ready = false;
+    try {
+        if (!fs::exists("data.txt")) saveData("data.txt", data);
+        data = loadData("data.txt");
+        ready = true;
+    } catch (const std::exception& e) {
+        std::cout << "Ошибка: " << e.what() << " Доступны восстановление и выход.\n";
+    }
+    const auto& cars = data.cars;
+    const auto& users = data.users;
     while (true) {
         try {
-            load(db, cars, users);
             const int action = readNumber(
                 "\n1 — Добавить запись\n2 — Все записи\n3 — Найти запись\n"
-                "4 — Изменить запись\n5 — Удалить запись\n6 — Статистика\n0 — Выход\nВыбор: ");
+                "4 — Изменить запись\n5 — Удалить запись\n6 — Статистика\n7 — Создать резервную копию\n"
+                "8 — Восстановить из резервной копии\n0 — Выход\nВыбор: ");
             if (action == 0) return;
-            if (action > 6) throw std::runtime_error("Неизвестный пункт меню.");
+            if (action == 8) {
+                Data restored = loadData("backup.txt");
+                if (readText("Заменить текущие данные копией? Введите да: ") != "да") continue;
+                restored.nextId = std::max(data.nextId, restored.nextId);
+                saveData("data.txt", restored);
+                data = std::move(restored);
+                ready = true;
+                logAction("RESTORE");
+                std::cout << "Данные восстановлены.\n";
+                continue;
+            }
+            require(ready, "Сначала восстановите базу (8).");
+            if (action == 7) {
+                saveData("backup.txt", data);
+                std::cout << "Создана резервная копия backup.txt.\n";
+                continue;
+            }
+            if (action > 8) throw std::runtime_error("Неизвестный пункт меню.");
             if (action == 6) {
                 long long mileage = 0;
                 int due = 0;
@@ -147,7 +252,6 @@ void manage(sqlite3* db) {
             const int type = readNumber("1 — Автомобили, 2 — Пользователи: ", 1);
             if (type > 2) throw std::runtime_error("Неизвестный тип записи.");
             const bool carType = type == 1;
-            const std::string table = carType ? "cars" : "users";
             if (action == 2 || action == 3) {
                 std::string query;
                 int search = 0;
@@ -189,36 +293,40 @@ void manage(sqlite3* db) {
                 if (!carType && std::any_of(cars.begin(), cars.end(),
                     [id](const Car& c) { return c.ownerId == id; }))
                     throw std::runtime_error("У пользователя есть автомобили. Сначала удалите их или смените владельца.");
-                if (readText("Удалить запись? Введите да: ") == "да") {
-                    execute(db, "DELETE FROM " + table + " WHERE id=?", {std::to_string(id)});
-                    std::cout << "Запись удалена.\n";
-                }
-                continue;
+                if (readText("Удалить запись? Введите да: ") != "да") continue;
             }
-            std::vector<std::string> values;
-            values.push_back(readText(carType ? "Марка и модель: " : "Имя пользователя: "));
-            values.push_back(readText(carType ? "Госномер: " : "Табельный номер: "));
-            if (carType) {
-                values.push_back(std::to_string(readNumber("Пробег: ")));
-                values.push_back(std::to_string(readNumber("Следующее ТО, км: ")));
-                const int owner = readNumber("ID владельца: ", 1);
-                if (std::none_of(users.begin(), users.end(),
-                    [owner](const User& u) { return u.id == owner; }))
-                    throw std::runtime_error("Владелец не найден. Сначала добавьте пользователя.");
-                values.push_back(std::to_string(owner));
-            }
-            std::string sql;
+            Data updated = data;
             if (action == 1) {
-                sql = carType ? "INSERT INTO cars(name,plate,mileage,next_service,owner_id) VALUES(?,?,?,?,?)"
-                              : "INSERT INTO users(name,personnel_number) VALUES(?,?)";
-            } else {
-                sql = carType ? "UPDATE cars SET name=?,plate=?,mileage=?,next_service=?,owner_id=? WHERE id=?"
-                              : "UPDATE users SET name=?,personnel_number=? WHERE id=?";
-                values.push_back(std::to_string(id));
+                require(updated.nextId < std::numeric_limits<int>::max(), "Закончились ID.");
+                id = updated.nextId++;
             }
-            execute(db, sql, values);
-            if (action == 1) std::cout << "Создана запись ID: " << sqlite3_last_insert_rowid(db) << '\n';
-            else std::cout << "Запись изменена.\n";
+            std::string name, number;
+            if (action != 5) {
+                name = readText(carType ? "Марка и модель: " : "Имя пользователя: ");
+                number = readText(carType ? "Госномер: " : "Табельный номер: ");
+            }
+            if (carType) {
+                Car car{id, name, number, 0, 0, 0};
+                if (action != 5) {
+                    car.mileage = readNumber("Пробег: ");
+                    car.nextService = readNumber("Следующее ТО, км: ");
+                    car.ownerId = readNumber("ID владельца: ", 1);
+                } else {
+                    auto& records = updated.services;
+                    records.erase(std::remove_if(records.begin(), records.end(),
+                        [id](const ServiceRecord& r) { return r.carId == id; }), records.end());
+                }
+                change(updated.cars, action, car);
+            } else change(updated.users, action, User{id, name, number});
+            saveData("data.txt", updated);
+            if (carType && action == 5)
+                for (const auto& r : data.services)
+                    if (r.carId == id) logAction("DELETE SERVICE " + std::to_string(r.id));
+            data = std::move(updated);
+            std::string verb = action == 1 ? "ADD" : action == 4 ? "UPDATE" : "DELETE";
+            logAction(verb + (carType ? " CAR " : " USER ") + std::to_string(id));
+            if (action == 1) std::cout << "Создана запись ID: " << id << '\n';
+            else std::cout << (action == 4 ? "Запись изменена.\n" : "Запись удалена.\n");
         } catch (const EndOfInput&) {
             return;
         } catch (const std::exception& error) {
@@ -229,36 +337,9 @@ void manage(sqlite3* db) {
 
 int main(int argc, char** argv) {
     try {
-        // build.sh передаёт абсолютный путь исходника, поэтому БД привязана к корню проекта.
-        const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
-        const auto path = argc > 1 ? std::filesystem::path(argv[1]) : root / "autoservice.db";
-        sqlite3* raw = nullptr;
-        const int status = sqlite3_open(path.string().c_str(), &raw);
-        std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
-        if (status != SQLITE_OK) throw std::runtime_error(raw ? sqlite3_errmsg(raw) : "Ошибка открытия БД.");
-        sqlite3_busy_timeout(raw, 5000);
-        execute(raw, "PRAGMA foreign_keys=ON");
-        execute(raw, "CREATE TABLE IF NOT EXISTS users("
-                     "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL CHECK(length(trim(name))>0),"
-                     "personnel_number TEXT NOT NULL UNIQUE CHECK(length(trim(personnel_number))>0))");
-        execute(raw, "CREATE TABLE IF NOT EXISTS cars("
-                     "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL CHECK(length(trim(name))>0),"
-                     "plate TEXT NOT NULL UNIQUE CHECK(length(trim(plate))>0),"
-                     "mileage INTEGER NOT NULL CHECK(mileage>=0),"
-                     "next_service INTEGER NOT NULL CHECK(next_service>=0),"
-                     "owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT)");
-               execute(raw,
-                "CREATE TABLE IF NOT EXISTS service_records("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-                "car_id INTEGER NOT NULL,"
-                "date TEXT NOT NULL,"
-                "mileage INTEGER NOT NULL CHECK(mileage>=0),"
-                "work TEXT NOT NULL CHECK(length(trim(work))>0),"
-                "parts TEXT,"
-                "cost REAL NOT NULL CHECK(cost>=0),"
-                "FOREIGN KEY(car_id) REFERENCES cars(id) ON DELETE CASCADE)");
-        std::cout << "AutoService — C++ и SQLite\nБаза данных: " << path << '\n';
-        manage(raw);
+        if (argc > 1) fs::current_path(argv[1]);
+        std::cout << "AutoService — папка данных: " << fs::current_path() << '\n';
+        manage();
     } catch (const std::exception& error) {
         std::cerr << "Ошибка запуска: " << error.what() << '\n';
         return 1;
