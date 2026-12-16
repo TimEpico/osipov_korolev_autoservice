@@ -11,3 +11,9 @@ backups/
 *.db-wal
 *.db-shm
 __pycache__/
+
+data.txt
+backup.txt
+history.txt
+data.txt.tmp
+backup.txt.tmp
