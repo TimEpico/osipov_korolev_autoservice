@@ -1,0 +1,57 @@
+1
+2
+User 1
+AS001
+1
+2
+User 2
+AS002
+1
+2
+User 3
+AS003
+1
+2
+User 4
+AS004
+1
+2
+User 5
+AS005
+1
+1
+Kia Rio
+TEST001
+10000
+15000
+1
+1
+1
+Lada Vesta
+TEST002
+20000
+25000
+2
+1
+1
+Ford Focus
+TEST003
+30000
+35000
+3
+1
+1
+Toyota Camry
+TEST004
+40000
+45000
+4
+1
+1
+Skoda Rapid
+TEST005
+50000
+55000
+5
+6
+0
